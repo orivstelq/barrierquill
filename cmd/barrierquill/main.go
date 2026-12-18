@@ -18,14 +18,14 @@ import (
 
 const usage = `Usage: barrierquill COMMAND [flags] SCENARIO
 
-  explore [-states N] [-timeout 3s] [-json] SCENARIO
+  explore [-states N] [-timeout 3s] [-json | -receipt-only] SCENARIO
   events [-json] SCENARIO
   inspect -after N [-persist ID,ID] [-json] SCENARIO
   diff -after N [-left ID,ID] [-right ID,ID] [-json] SCENARIO
   replay [-json] SCENARIO RECEIPT
   version
 
-Use "-" for a scenario on standard input. Modes that inspect a state
+Use "-" for either the scenario or receipt on standard input. Modes that inspect a state
 include acknowledged events automatically. Replay uses a JSON receipt.`
 
 func main() {
@@ -49,11 +49,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, out, stderr io.Wri
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	asJSON := flags.Bool("json", false, "print structured JSON")
+	var receiptOnly bool
 	var after, limit int
 	var timeout time.Duration
 	var left, right string
 	switch command {
 	case "explore":
+		flags.BoolVar(&receiptOnly, "receipt-only", false, "emit only the first violation receipt, if any")
 		flags.IntVar(&limit, "states", 10_000, "maximum visited crash states")
 		flags.DurationVar(&timeout, "timeout", 3*time.Second, "deadline for exploration")
 	case "inspect":
@@ -82,6 +84,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, out, stderr io.Wri
 	}
 	if command == "explore" && (timeout <= 0 || timeout > time.Minute || limit < 1 || limit > barrierquill.MaxStates) {
 		return 64, errors.New("exploration needs 1..100000 states and a positive timeout up to one minute")
+	}
+	if receiptOnly && *asJSON {
+		return 64, errors.New("choose -json or -receipt-only")
+	}
+	if command == "replay" && flags.Arg(0) == "-" && flags.Arg(1) == "-" {
+		return 64, errors.New("only one input can use stdin")
 	}
 	plan, err := loadPlan(flags.Arg(0), stdin)
 	if err != nil {
@@ -116,6 +124,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, out, stderr io.Wri
 		case "incomplete":
 			status = 2
 		}
+		if receiptOnly {
+			if report.Counterexample == nil {
+				return status, nil
+			}
+			return outputStatus(status, emit(out, report.Counterexample.Receipt))
+		}
 		if *asJSON {
 			return outputStatus(status, emit(out, report))
 		}
@@ -146,7 +160,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, out, stderr io.Wri
 		}
 		return outputStatus(0, printDiff(out, diff))
 	default:
-		receipt, err := loadReceipt(flags.Arg(1))
+		receipt, err := loadReceipt(flags.Arg(1), stdin)
 		if err != nil {
 			return 64, err
 		}
@@ -199,7 +213,10 @@ func loadPlan(name string, stdin io.Reader) (*barrierquill.Plan, error) {
 	return barrierquill.Compile(scenario)
 }
 
-func loadReceipt(name string) (barrierquill.Receipt, error) {
+func loadReceipt(name string, stdin io.Reader) (barrierquill.Receipt, error) {
+	if name == "-" {
+		return barrierquill.DecodeReceipt(stdin)
+	}
 	file, err := openRegular(name)
 	if err != nil {
 		return barrierquill.Receipt{}, err

@@ -17,6 +17,18 @@ jq .counterexample.receipt report.json > receipt.json
 barrierquill replay examples/missing-file-sync.json receipt.json
 ```
 
+To replay a violation directly without extracting JSON fields, run
+
+```sh
+barrierquill explore -receipt-only examples/missing-file-sync.json |
+  barrierquill replay examples/missing-file-sync.json -
+```
+
+Both commands return 1 for this violation. For an unknown outcome, save the
+receipt to a file and check the exploration status before replaying it.
+A pass (0) or incomplete search (2) leaves receipt output empty. Only one
+replay input may use standard input.
+
 The first case writes a temporary file, synchronizes it, renames it over the
 old file, and synchronizes the parent. At every crash point the old or new
 contents satisfy the configured assertion. The second case omits file sync.
